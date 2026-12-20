@@ -24,6 +24,28 @@ ROOTS = [os.path.expanduser("~/.claude/projects"), os.path.expanduser("~/.config
 KINDS = ["input_tokens", "output_tokens"]
 DAYS = 182
 LABEL = "com.claude-usage-feed"
+# The lifetime total is an estimate: everything up to and including BASE_DAY is taken as LIFETIME_BASE
+# (the older logs are gone), and what the logs show after that day is added to it.
+LIFETIME_BASE = 47_000_000_000
+BASE_DAY = date(2026, 12, 21)
+HISTORY = "history.json"   # every day ever counted, so a day stays when Claude Code deletes its old logs
+
+
+def remembered(days):
+    """Merge today's count of the logs with the days kept in history.json, and save the result."""
+    path, kept = os.path.join(HERE, HISTORY), {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            old = json.load(fh)
+        if old.get("kinds") == KINDS:
+            kept = {date.fromisoformat(k): int(v) for k, v in old["days"].items()}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        kept = {}
+    for day, n in days.items():
+        kept[day] = max(kept.get(day, 0), n)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"kinds": KINDS, "days": {d.isoformat(): n for d, n in sorted(kept.items()) if n}}, fh, separators=(",", ":"))
+    return kept
 
 
 def collect():
@@ -79,13 +101,15 @@ def main():
     if git("rev-parse", "--is-inside-work-tree").returncode == 0:
         if git("-c", "user.name=claude-usage-feed", "-c", "user.email=claude-usage-feed@users.noreply.github.com", "pull", "--rebase", "--autostash", "-q").returncode != 0:
             git("rebase", "--abort")
-    days, today = collect(), date.today()
+    days, today = remembered(collect()), date.today()
     first = today - timedelta(days=DAYS - 1)
+    measured, since = sum(days.values()), sum(n for d, n in days.items() if d > BASE_DAY)
     data = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "first": first.isoformat(),
-            "tokens": [days.get(first + timedelta(days=i), 0) for i in range(DAYS)], "all": sum(days.values())}
+            "tokens": [days.get(first + timedelta(days=i), 0) for i in range(DAYS)],
+            "all": LIFETIME_BASE + since, "base": LIFETIME_BASE, "measured": measured}
     with open(os.path.join(HERE, "usage.json"), "w", encoding="utf-8") as fh:
         json.dump(data, fh, separators=(",", ":"))
-    print(f"usage.json written: {data['tokens'][-1]:,} tokens today, {data['all']:,} in all.")
+    print(f"usage.json written: {data['tokens'][-1]:,} tokens today, {measured:,} in the logs, {data['all']:,} as the estimated lifetime total.")
     if git("rev-parse", "--is-inside-work-tree").returncode != 0:
         print("This folder is not a git repo, so nothing was pushed.")
         return 1
@@ -93,7 +117,7 @@ def main():
         fh.seek(0)
         if "feed.log" not in fh.read():
             fh.write("feed.log\n")
-    git("add", "usage.json", ".gitignore", os.path.basename(__file__))
+    git("add", "usage.json", HISTORY, ".gitignore", os.path.basename(__file__))
     # Commit with a fixed name, so it also works on a Mac where git has no user.name and user.email yet.
     if git("diff", "--cached", "--quiet").returncode != 0:
         commit = git("-c", "user.name=claude-usage-feed", "-c", "user.email=claude-usage-feed@users.noreply.github.com", "commit", "-m", "Update usage")
