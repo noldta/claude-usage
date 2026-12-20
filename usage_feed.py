@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Feed for the Session Tokens widget.
+
+Adds up the tokens in Claude Code's logs on this Mac, writes the daily
+totals to usage.json beside this script, and pushes it to the GitHub
+repo that this folder belongs to. Only daily totals leave the Mac:
+no prompts, no project names.
+
+  python3 usage_feed.py            write usage.json and push it
+  python3 usage_feed.py --install  also repeat this every hour
+"""
+import glob
+import json
+import os
+import plistlib
+import subprocess
+import sys
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOTS = [os.path.expanduser("~/.claude/projects"), os.path.expanduser("~/.config/claude/projects")]
+KINDS = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+DAYS = 182
+LABEL = "com.claude-usage-feed"
+
+
+def collect():
+    days, seen = defaultdict(int), set()
+    for root in ROOTS:
+        for path in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        msg = row.get("message") if isinstance(row, dict) else None
+                        usage = msg.get("usage") if isinstance(msg, dict) else None
+                        stamp = row.get("timestamp") if isinstance(row, dict) else None
+                        if not isinstance(usage, dict) or not isinstance(stamp, str):
+                            continue
+                        key = (msg.get("id"), row.get("requestId"))
+                        if key != (None, None):
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                        try:
+                            when = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone()
+                        except ValueError:
+                            continue
+                        days[when.date()] += sum(int(usage[k]) for k in KINDS if isinstance(usage.get(k), (int, float)))
+            except OSError:
+                continue
+    return days
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", HERE, *args], capture_output=True, text=True)
+
+
+def install():
+    path = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        plistlib.dump({"Label": LABEL, "ProgramArguments": [sys.executable, os.path.abspath(__file__)],
+                       "StartInterval": 3600, "RunAtLoad": True,
+                       "StandardOutPath": os.path.join(HERE, "feed.log"), "StandardErrorPath": os.path.join(HERE, "feed.log")}, fh)
+    target = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", target, path], capture_output=True)
+    done = subprocess.run(["launchctl", "bootstrap", target, path], capture_output=True, text=True)
+    print("Hourly update installed." if done.returncode == 0 else "Could not start the hourly update: " + done.stderr.strip())
+
+
+def main():
+    days, today = collect(), date.today()
+    first = today - timedelta(days=DAYS - 1)
+    data = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "first": first.isoformat(),
+            "tokens": [days.get(first + timedelta(days=i), 0) for i in range(DAYS)], "all": sum(days.values())}
+    with open(os.path.join(HERE, "usage.json"), "w", encoding="utf-8") as fh:
+        json.dump(data, fh, separators=(",", ":"))
+    print(f"usage.json written: {data['tokens'][-1]:,} tokens today, {data['all']:,} in all.")
+    if git("rev-parse", "--is-inside-work-tree").returncode != 0:
+        print("This folder is not a git repo, so nothing was pushed.")
+        return 1
+    with open(os.path.join(HERE, ".gitignore"), "a+", encoding="utf-8") as fh:
+        fh.seek(0)
+        if "feed.log" not in fh.read():
+            fh.write("feed.log\n")
+    git("add", "usage.json", ".gitignore", os.path.basename(__file__))
+    git("commit", "-m", "Update usage")
+    push = git("push")
+    print("Pushed to GitHub." if push.returncode == 0 else "Push failed: " + push.stderr.strip())
+    if "--install" in sys.argv:
+        install()
+    return push.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
