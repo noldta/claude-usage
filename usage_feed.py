@@ -89,7 +89,12 @@ def main():
         if "feed.log" not in fh.read():
             fh.write("feed.log\n")
     git("add", "usage.json", ".gitignore", os.path.basename(__file__))
-    git("commit", "-m", "Update usage")
+    # Commit with a fixed name, so it also works on a Mac where git has no user.name and user.email yet.
+    if git("diff", "--cached", "--quiet").returncode != 0:
+        commit = git("-c", "user.name=claude-usage-feed", "-c", "user.email=claude-usage-feed@users.noreply.github.com", "commit", "-m", "Update usage")
+        if commit.returncode != 0:
+            print("Commit failed: " + (commit.stderr.strip() or commit.stdout.strip()))
+            return 1
     push = git("push")
     print("Pushed to GitHub." if push.returncode == 0 else "Push failed: " + push.stderr.strip())
     if "--install" in sys.argv:
