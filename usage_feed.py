@@ -20,7 +20,8 @@ from datetime import date, datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOTS = [os.path.expanduser("~/.claude/projects"), os.path.expanduser("~/.config/claude/projects")]
-KINDS = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+# Only what was newly read and written. Cache writes and cache reads are left out on purpose.
+KINDS = ["input_tokens", "output_tokens"]
 DAYS = 182
 LABEL = "com.claude-usage-feed"
 
@@ -74,6 +75,10 @@ def install():
 
 
 def main():
+    # Take over changes made on GitHub first, so that the push below is never refused.
+    if git("rev-parse", "--is-inside-work-tree").returncode == 0:
+        if git("-c", "user.name=claude-usage-feed", "-c", "user.email=claude-usage-feed@users.noreply.github.com", "pull", "--rebase", "--autostash", "-q").returncode != 0:
+            git("rebase", "--abort")
     days, today = collect(), date.today()
     first = today - timedelta(days=DAYS - 1)
     data = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "first": first.isoformat(),
